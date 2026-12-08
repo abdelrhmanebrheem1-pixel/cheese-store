@@ -1,0 +1,8 @@
+{
+  "name": "cheese-store",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "assets": { "directory": "./public", "not_found_handling": "404-page", "run_worker_first": ["/api/*", "/img/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "cheese-db", "database_id": "REPLACE_WITH_YOUR_D1_ID", "migrations_dir": "migrations" }],
+  "observability": { "enabled": true }
+}
