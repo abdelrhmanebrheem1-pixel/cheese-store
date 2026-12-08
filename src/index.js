@@ -1,0 +1,72 @@
+const enc=new TextEncoder();
+class E extends Error{constructor(m,s=400){super(m);this.s=s}}
+const J=(d,s=200,h={})=>new Response(JSON.stringify(d),{status:s,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...h}});
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const sign=async(env,s)=>{if(!env.SESSION_SECRET)throw new E('SESSION_SECRET غير مضبوط',500);const k=await crypto.subtle.importKey('raw',enc.encode(env.SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64(await crypto.subtle.sign('HMAC',k,enc.encode(s)))};
+const pbk=async(pw,salt)=>{const k=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);return b64(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:100000},k,256))};
+const eq=(a,b)=>a.length===b.length&&[...a].reduce((r,c,i)=>r|(c.charCodeAt(0)^b.charCodeAt(i)),0)===0;
+const NUM=new Set(['image_id','sort','active','category_id','price','sale_price','available','featured','is_new','old_price','new_price','fee','rating','approved']);
+const NN=new Set(['active','sort','available','featured','is_new','approved','price','fee','rating']);
+const T={categories:['name','image_id','sort','active'],products:['category_id','name','description','price','sale_price','image_id','available','featured','is_new','sort'],offers:['title','description','image_id','old_price','new_price','starts_at','ends_at','active','sort'],delivery_zones:['name','fee','active'],reviews:['customer_name','rating','comment','approved']};
+const REQ={categories:'name',products:'name',offers:'title',delivery_zones:'name',reviews:'customer_name'};
+const ST=['new','review','preparing','ready','delivering','done','cancelled'];
+const SET=['site_name','logo_id','phone','whatsapp','whatsapp_orders','address','hours','delivery_min','facebook','instagram','tiktok','hero_image_id','hero_title','hero_subtitle','hero_height','hero_fit','about_text','why_text','branches'];
+const clean=(t,b,post)=>{const o={};for(const c of T[t]){if(!(c in b))continue;let v=b[c];if(NUM.has(c)){v=v===''||v==null?null:Number(v);if(v!==null&&!Number.isFinite(v))throw new E('قيمة رقمية غير صحيحة: '+c);if(v===null&&NN.has(c))continue}else v=v==null?null:(String(v).trim().slice(0,2000)||null);o[c]=v}
+if(post&&!o[REQ[t]])throw new E('الاسم/العنوان مطلوب');if(t==='products'&&post&&!(o.price>=0))throw new E('السعر مطلوب');return o};
+const settings=async db=>Object.fromEntries((await db.prepare('select key,value from site_settings').all()).results.map(r=>[r.key,r.value]));
+async function who(req,env){const m=(req.headers.get('cookie')||'').match(/(?:^|; )sid=([^;]+)/);if(!m)return null;const [id,exp,sig]=m[1].split('.');if(!sig||+exp<Date.now())return null;if(!eq(sig,await sign(env,id+'.'+exp)))return null;return env.DB.prepare('select id,username,role from admin_users where id=?').bind(+id).first()}
+async function mkOrder(env,b){const db=env.DB;const name=String(b.name||'').trim().slice(0,100),phone=String(b.phone||'').trim(),addr=String(b.address||'').trim().slice(0,500);
+if(!name||!/^[0-9+\s-]{8,15}$/.test(phone)||!addr)throw new E('أكمل الاسم ورقم هاتف صحيح والعنوان');
+const items=Array.isArray(b.items)?b.items.slice(0,50):[];if(!items.length)throw new E('السلة فارغة');
+const qty=new Map();for(const i of items){const id=+i.id,q=Math.floor(+i.qty);if(!(id>0)||!(q>=1&&q<=99))throw new E('عنصر غير صالح');qty.set(id,Math.min(99,(qty.get(id)||0)+q))}
+const ids=[...qty.keys()];const {results:P}=await db.prepare(`select id,name,price,sale_price,available from products where id in (${ids.map(()=>'?').join()})`).bind(...ids).all();
+if(P.length!==ids.length)throw new E('منتج غير موجود');let sub=0,disc=0;
+for(const p of P){if(!p.available)throw new E(`المنتج "${p.name}" غير متوفر حالياً`);const q=qty.get(p.id),u=p.sale_price!=null&&p.sale_price<p.price?p.sale_price:p.price;sub+=p.price*q;disc+=(p.price-u)*q;p.q=q;p.u=u}
+const zc=(await db.prepare('select count(*) n from delivery_zones where active=1').first()).n;let fee=0,zn=null;
+if(zc){const z=await db.prepare('select name,fee from delivery_zones where id=? and active=1').bind(+b.zone_id||0).first();if(!z)throw new E('اختر منطقة التوصيل');fee=z.fee;zn=z.name}
+const s=await settings(db),min=+s.delivery_min||0;if(sub-disc<min)throw new E(`الحد الأدنى للطلب ${min} ج.م`);
+const total=sub-disc+fee,code='CH'+new Date().toISOString().slice(2,10).replace(/-/g,'')+Math.floor(1000+Math.random()*9000);
+await db.prepare('insert into customers(name,phone,address) values(?,?,?) on conflict(phone) do update set name=excluded.name,address=excluded.address').bind(name,phone,addr).run();
+const cu=await db.prepare('select id from customers where phone=?').bind(phone).first();
+const r=await db.prepare('insert into orders(code,customer_id,name,phone,address,zone,notes,payment,subtotal,discount,delivery_fee,total) values(?,?,?,?,?,?,?,?,?,?,?,?)').bind(code,cu.id,name,phone,addr,zn,String(b.notes||'').slice(0,500)||null,'cod',sub,disc,fee,total).run();
+const oid=r.meta.last_row_id;
+await db.batch([...P.map(p=>db.prepare('insert into order_items(order_id,product_id,name,price,qty) values(?,?,?,?,?)').bind(oid,p.id,p.name,p.u,p.q)),...P.map(p=>db.prepare('update products set sold_count=sold_count+? where id=?').bind(p.q,p.id)),db.prepare('insert into notifications(text) values(?)').bind(`طلب جديد ${code} - ${name} - ${total} ج.م`)]);
+return{code,subtotal:sub,discount:disc,delivery_fee:fee,total}}
+async function route(req,env){const url=new URL(req.url),p=url.pathname,m=req.method,db=env.DB;
+const body=async()=>{try{return await req.json()}catch{throw new E('بيانات غير صالحة')}};
+let mm;
+if(mm=p.match(/^\/img\/(\d+)$/)){const r=await db.prepare('select mime,data from site_images where id=?').bind(+mm[1]).first();if(!r)return new Response('Not found',{status:404});return new Response(new Uint8Array(r.data),{headers:{'content-type':r.mime,'cache-control':'public, max-age=31536000, immutable'}})}
+if(p==='/api/public'){const [c,pr,o,z,r,g]=await db.batch([db.prepare('select id,name,image_id from categories where active=1 order by sort,id'),db.prepare('select id,category_id,name,description,price,sale_price,image_id,available,featured,is_new,sold_count from products order by sort,id'),db.prepare("select id,title,description,image_id,old_price,new_price,ends_at from offers where active=1 and (starts_at is null or starts_at<=date('now')) and (ends_at is null or ends_at>=date('now')) order by sort,id"),db.prepare('select id,name,fee from delivery_zones where active=1 order by name'),db.prepare('select customer_name,rating,comment from reviews where approved=1 order by id desc limit 12'),db.prepare("select id from site_images where kind='gallery' order by id desc limit 24")]);
+return J({settings:await settings(db),categories:c.results,products:pr.results,offers:o.results,zones:z.results,reviews:r.results,gallery:g.results.map(x=>x.id)})}
+if(p==='/api/orders'&&m==='POST')return J(await mkOrder(env,await body()),201);
+if(p==='/api/track'){const o=await db.prepare('select code,status,total,created_at from orders where code=? and phone=?').bind(url.searchParams.get('code')||'',url.searchParams.get('phone')||'').first();return o?J(o):J({error:'لم يتم العثور على الطلب'},404)}
+if(p==='/api/reviews'&&m==='POST'){const b=await body(),n=String(b.name||'').trim().slice(0,60),r=Math.min(5,Math.max(1,+b.rating||5));if(!n)throw new E('الاسم مطلوب');await db.prepare('insert into reviews(customer_name,rating,comment) values(?,?,?)').bind(n,r,String(b.comment||'').slice(0,500)||null).run();return J({ok:true},201)}
+if(p==='/api/admin/state')return J({needsSetup:(await db.prepare('select count(*) n from admin_users').first()).n===0});
+if(p==='/api/admin/setup'&&m==='POST'){const b=await body();if(!env.SETUP_TOKEN||b.token!==env.SETUP_TOKEN)throw new E('رمز الإعداد غير صحيح',403);if((await db.prepare('select count(*) n from admin_users').first()).n)throw new E('تم الإعداد مسبقاً',409);
+const u=String(b.username||'').trim(),pw=String(b.password||'');if(!/^[\w.-]{3,30}$/.test(u)||pw.length<10)throw new E('اسم مستخدم صالح وكلمة مرور 10 أحرف على الأقل');const salt=b64(crypto.getRandomValues(new Uint8Array(16)));const made=await db.prepare("insert into admin_users(username,password_hash,salt,role) select ?,?,?,'admin' where not exists (select 1 from admin_users)").bind(u,await pbk(pw,salt),salt).run();if(!made.meta.changes)throw new E('تم الإعداد مسبقاً',409);return J({ok:true},201)}
+if(p==='/api/admin/login'&&m==='POST'){const b=await body(),u=await db.prepare('select * from admin_users where username=?').bind(String(b.username||'')).first();const h=await pbk(String(b.password||''),u?u.salt:'x');if(!u||!eq(h,u.password_hash))throw new E('بيانات الدخول غير صحيحة',401);const exp=Date.now()+6048e5,sig=await sign(env,u.id+'.'+exp);return J({ok:true},200,{'set-cookie':`sid=${u.id}.${exp}.${sig}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800`})}
+if(p==='/api/admin/logout')return J({ok:true},200,{'set-cookie':'sid=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});
+if(!p.startsWith('/api/admin/'))throw new E('غير موجود',404);
+const u=await who(req,env);if(!u)throw new E('يلزم تسجيل الدخول',401);
+if(u.role!=='admin'&&!/^\/api\/admin\/(me|orders|stats|notifications|customers)/.test(p))throw new E('غير مصرح',403);
+const parts=p.slice(11).split('/'),t=parts[0],id=+parts[1]||0;
+if(t==='me')return J(u);
+if(t==='stats'){const n=s=>db.prepare(s);const [a,d30,mo,top,last]=await db.batch([n("select count(*) orders,sum(date(created_at)=date('now')) today,sum(status='new') new_,sum(status='done') done,sum(status='cancelled') cancelled,coalesce(sum(case when status!='cancelled' then total end),0) sales,(select count(*) from customers) customers,(select count(*) from products) products,(select count(*) from products where available=0) unavailable from orders"),n("select date(created_at) d,count(*) c,coalesce(sum(total),0) s from orders where status!='cancelled' and created_at>=datetime('now','-30 days') group by d order by d"),n("select strftime('%Y-%m',created_at) m,count(*) c,coalesce(sum(total),0) s from orders where status!='cancelled' group by m order by m desc limit 12"),n("select name,sum(qty) q from order_items group by name order by q desc limit 5"),n('select id,code,name,total,status,created_at from orders order by id desc limit 8')]);return J({totals:a.results[0],daily:d30.results,monthly:mo.results,top:top.results,latest:last.results})}
+if(t==='orders'){if(m==='GET'&&!id)return J((await db.prepare('select * from orders order by id desc limit 300').all()).results);
+if(m==='GET'){const o=await db.prepare('select * from orders where id=?').bind(id).first();if(!o)throw new E('غير موجود',404);o.items=(await db.prepare('select name,price,qty from order_items where order_id=?').bind(id).all()).results;return J(o)}
+if(m==='PUT'){const b=await body();if(!ST.includes(b.status))throw new E('حالة غير صالحة');await db.prepare('update orders set status=? where id=?').bind(b.status,id).run();return J({ok:true})}}
+if(t==='customers')return J((await db.prepare('select c.*,(select count(*) from orders where customer_id=c.id) orders from customers c order by id desc limit 500').all()).results);
+if(t==='notifications'){if(m==='PUT'){await db.prepare('update notifications set is_read=1').run();return J({ok:true})}return J((await db.prepare('select * from notifications order by id desc limit 100').all()).results)}
+if(t==='settings'){if(m==='GET')return J(await settings(db));const b=await body();await db.batch(SET.filter(k=>k in b).map(k=>db.prepare('insert into site_settings(key,value) values(?,?) on conflict(key) do update set value=excluded.value').bind(k,b[k]==null?'':String(b[k]).slice(0,3000))));return J({ok:true})}
+if(t==='images'){if(m==='GET')return J((await db.prepare('select id,kind,size,created_at from site_images order by id desc limit 200').all()).results);
+if(m==='PUT'){const mime=(req.headers.get('content-type')||'').split(';')[0];if(!['image/webp','image/jpeg','image/png'].includes(mime))throw new E('نوع الصورة غير مدعوم');const buf=await req.arrayBuffer();if(!buf.byteLength)throw new E('ملف فارغ');if(buf.byteLength>1500000)throw new E('الصورة أكبر من 1.5MB بعد الضغط، صغّرها وأعد المحاولة (حد D1 للصف 2MB)',413);const kind=(url.searchParams.get('kind')||'other').slice(0,20);const r=await db.prepare('insert into site_images(kind,mime,data,size) values(?,?,?,?)').bind(kind,mime,buf,buf.byteLength).run();return J({id:r.meta.last_row_id},201)}
+if(m==='DELETE'){await db.prepare('delete from site_images where id=?').bind(id).run();return J({ok:true})}}
+if(t==='users'){if(m==='GET')return J((await db.prepare('select id,username,role,created_at from admin_users').all()).results);
+if(m==='POST'){const b=await body(),un=String(b.username||'').trim(),pw=String(b.password||'');if(!/^[\w.-]{3,30}$/.test(un)||pw.length<10)throw new E('اسم مستخدم صالح وكلمة مرور 10 أحرف على الأقل');const salt=b64(crypto.getRandomValues(new Uint8Array(16)));try{await db.prepare('insert into admin_users(username,password_hash,salt,role) values(?,?,?,?)').bind(un,await pbk(pw,salt),salt,b.role==='staff'?'staff':'admin').run()}catch{throw new E('اسم المستخدم مستخدم',409)}return J({ok:true},201)}
+if(m==='DELETE'){if(id===u.id)throw new E('لا يمكنك حذف حسابك');await db.prepare('delete from admin_users where id=?').bind(id).run();return J({ok:true})}}
+if(T[t]){if(m==='GET')return J((await db.prepare(`select * from ${t} order by ${t==='reviews'?'id desc':'sort,id'}`.replace('sort,id',T[t].includes('sort')?'sort,id':'id')).all()).results);
+if(m==='POST'){const o=clean(t,await body(),true),k=Object.keys(o);const r=await db.prepare(`insert into ${t}(${k.join()}) values(${k.map(()=>'?').join()})`).bind(...k.map(x=>o[x])).run();return J({id:r.meta.last_row_id},201)}
+if(m==='PUT'&&id){const o=clean(t,await body(),false),k=Object.keys(o);if(!k.length)throw new E('لا تغييرات');await db.prepare(`update ${t} set ${k.map(x=>x+'=?').join()} where id=?`).bind(...k.map(x=>o[x]),id).run();return J({ok:true})}
+if(m==='DELETE'&&id){await db.prepare(`delete from ${t} where id=?`).bind(id).run();return J({ok:true})}}
+throw new E('غير موجود',404)}
+export default{async fetch(req,env){try{return await route(req,env)}catch(e){if(e instanceof E)return J({error:e.message},e.s);console.error(e);return J({error:'حدث خطأ في الخادم'},500)}}}
