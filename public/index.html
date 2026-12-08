@@ -42,11 +42,11 @@ footer{background:#000;border-top:1px solid var(--g2);padding:40px 0;color:var(-
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let D,cart={};try{cart=JSON.parse(localStorage.cart||'{}')}catch{}let F={q:'',cat:0,sort:'',tag:''};
-const M=n=>(+n).toLocaleString('ar-EG')+' ج.م',img=(i,a)=>i?`<img loading="lazy" src="/img/${i}" alt="${esc(a)}">`:'',eff=p=>p.sale_price!=null&&p.sale_price<p.price?p.sale_price:p.price;
+const M=n=>(+n).toLocaleString('ar-EG')+' ج.م',img=(i,a)=>i&&i!==D?.settings?.hero_image_id?`<img loading="lazy" src="/img/${i}" alt="${esc(a)}">`:'',heroImg=(i,a)=>i?`<img loading="eager" fetchpriority="high" src="/img/${i}" alt="${esc(a)}">`:'',eff=p=>p.sale_price!=null&&p.sale_price<p.price?p.sale_price:p.price;
 fetch('/api/public').then(r=>r.json()).then(d=>{D=d;init()}).catch(()=>document.body.insertAdjacentHTML('afterbegin','<div class="msg">تعذر تحميل البيانات، أعد المحاولة لاحقاً.</div>'));
 function init(){const s=D.settings;document.title=(s.site_name||'CHEESE')+' – مطعم ومتجر';
 if(s.logo_id)$('#logo').innerHTML=img(s.logo_id,'logo')+esc(s.site_name||'CHEESE');else $('#logo').textContent=s.site_name||'CHEESE';
-const h=$('#hero');if(s.hero_image_id)h.innerHTML=img(s.hero_image_id,'CHEESE – صورة الواجهة');if(s.why_text)$('#why1').textContent=s.why_text;
+const h=$('#hero');if(s.hero_image_id)h.innerHTML=heroImg(s.hero_image_id,'CHEESE – صورة الواجهة');if(s.why_text)$('#why1').textContent=s.why_text;
 $('#offers').hidden=!D.offers.length;$('#offList').innerHTML=D.offers.map(o=>{const pc=o.old_price&&o.new_price?Math.round((1-o.new_price/o.old_price)*100):0;return `<div class="off"><div class="im">${img(o.image_id,o.title)}</div><div class="bd"><h3>${esc(o.title)}${pc>0?` <span class="tag" style="position:static">خصم ${pc}%</span>`:''}</h3><p style="color:var(--m)">${esc(o.description)}</p><div class="pr">${o.new_price!=null?`<b>${M(o.new_price)}</b>`:''}${o.old_price?`<s>${M(o.old_price)}</s>`:''}</div>${o.ends_at?`<small style="color:var(--m)">ينتهي ${esc(o.ends_at)}</small><br>`:''}<a class="btn s" href="#menu" style="margin-top:8px">اطلب الآن</a></div></div>`}).join('');
 $('#catsec').hidden=!D.categories.length;$('#cats').innerHTML=D.categories.map(c=>`<div class="cat" data-c="${c.id}" onclick="F.cat=F.cat==${c.id}?0:${c.id};draw();document.getElementById('menu').scrollIntoView()">${img(c.image_id,c.name)}<span>${esc(c.name)}</span></div>`).join('');
 const tg=[['','الكل'],['best','الأكثر طلباً'],['new','جديد'],['feat','مميز']];$('#tags').innerHTML=tg.map(t=>`<button class="chip" data-t="${t[0]}" onclick="F.tag='${t[0]}';draw()">${t[1]}</button>`).join('');
