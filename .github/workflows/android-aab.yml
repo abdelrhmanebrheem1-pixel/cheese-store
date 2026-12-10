@@ -61,12 +61,9 @@ jobs:
             echo "sdkmanager not found in $SDK_ROOT"
             exit 1
           fi
+          set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
-          sdk_status="${PIPESTATUS[1]}"
-          if [ "$sdk_status" -ne 0 ]; then
-            echo "sdkmanager --licenses failed with exit code $sdk_status"
-            exit "$sdk_status"
-          fi
+          set -o pipefail
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
