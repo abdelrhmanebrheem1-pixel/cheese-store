@@ -78,7 +78,7 @@ jobs:
           AAB="android/app/build/outputs/bundle/release/app-release.aab"
           test -s "$AAB"
           mkdir -p "$RUNNER_TEMP/aab-cert"
-          unzip -Z1 "$AAB" | grep -E '^META-INF/[^/]+\\.(RSA|DSA|EC)$' | head -n 1 > "$RUNNER_TEMP/aab-cert/entry.txt"
+          unzip -Z1 "$AAB" | grep -E '^META-INF/[^/]+[.](RSA|DSA|EC)$' | head -n 1 > "$RUNNER_TEMP/aab-cert/entry.txt"
           ENTRY="$(cat "$RUNNER_TEMP/aab-cert/entry.txt")"
           test -n "$ENTRY"
           unzip -p "$AAB" "$ENTRY" > "$RUNNER_TEMP/aab-cert/upload-cert"
