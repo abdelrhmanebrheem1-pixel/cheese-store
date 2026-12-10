@@ -1,20 +1,16 @@
 name: Build CHEESE Android App Bundle
-
 on:
   workflow_dispatch:
   push:
     paths:
       - "android/**"
       - ".github/workflows/android-aab.yml"
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
@@ -23,15 +19,10 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Android sdkmanager not found under $SDK_ROOT"
-            find "$SDK_ROOT" -maxdepth 4 -type f -name sdkmanager 2>/dev/null || true
-            exit 1
-          fi
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || [ "$?" -eq 141 ]
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
       - name: Create private upload key for this first release
@@ -39,7 +30,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cheese-signing"
           STORE_PASS="$(openssl rand -hex 24)"
           KEY_PASS="$(openssl rand -hex 24)"
-          keytool -genkeypair -v -keystore "$RUNNER_TEMP/cheese-signing/cheese-upload.jks" -storetype JKS -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias cheese-upload -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=CHEESE, OU=Mobile, O=CHEESE, L=Al Mansurah, ST=Dakahlia, C=EG"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/cheese-signing/cheese-upload.jks" -storetype JKS -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias cheese-upload -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=CHEESE, OU=Mobile, O=CHEESE, L=Al Mansurah, ST=Dakahlia, C=EG"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/cheese-signing/cheese-upload.jks" >> "$GITHUB_ENV"
           echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_ALIAS=cheese-upload" >> "$GITHUB_ENV"
@@ -49,12 +40,10 @@ jobs:
             echo "Alias: cheese-upload"
             echo "Keystore password: $STORE_PASS"
             echo "Key password: $KEY_PASS"
-            echo "IMPORTANT: Keep cheese-upload.jks and these credentials backed up. Future app updates must use this exact key."
+            echo "Keep cheese-upload.jks and these credentials backed up for all future updates."
           } > "$RUNNER_TEMP/cheese-signing/KEY-CREDENTIALS.txt"
       - name: Build signed AAB
-        run: |
-          cd android
-          gradle --no-daemon bundleRelease
+        run: cd android && gradle --no-daemon bundleRelease
       - name: Upload AAB and signing backup
         uses: actions/upload-artifact@v4
         with:
