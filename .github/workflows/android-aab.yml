@@ -23,29 +23,35 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
-      - name: Restore upload key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          gradle-version: "8.9"
+      - name: Create private upload key for this first release
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Missing GitHub secret ANDROID_KEYSTORE_BASE64" >&2
-            exit 1
-          fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/cheese-upload.jks"
-          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/cheese-upload.jks" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/cheese-signing"
+          STORE_PASS="$(openssl rand -hex 24)"
+          KEY_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/cheese-signing/cheese-upload.jks" -storetype JKS -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias cheese-upload -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=CHEESE, OU=Mobile, O=CHEESE, L=Al Mansurah, ST=Dakahlia, C=EG"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/cheese-signing/cheese-upload.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=cheese-upload" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          {
+            echo "CHEESE Google Play upload key"
+            echo "Alias: cheese-upload"
+            echo "Keystore password: $STORE_PASS"
+            echo "Key password: $KEY_PASS"
+            echo "IMPORTANT: Keep cheese-upload.jks and these credentials backed up. Future app updates must use this exact key."
+          } > "$RUNNER_TEMP/cheese-signing/KEY-CREDENTIALS.txt"
       - name: Build signed AAB
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           gradle --no-daemon bundleRelease
-      - name: Upload AAB
+      - name: Upload AAB and signing backup
         uses: actions/upload-artifact@v4
         with:
-          name: CHEESE-release-AAB
-          path: android/app/build/outputs/bundle/release/app-release.aab
+          name: CHEESE-Play-Upload
+          path: |
+            android/app/build/outputs/bundle/release/app-release.aab
+            ${{ runner.temp }}/cheese-signing/cheese-upload.jks
+            ${{ runner.temp }}/cheese-signing/KEY-CREDENTIALS.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
